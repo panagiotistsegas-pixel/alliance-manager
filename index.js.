@@ -1,0 +1,222 @@
+
+require('dotenv').config();
+
+const {
+  Client,
+  GatewayIntentBits,
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  PermissionFlagsBits
+} = require('discord.js');
+
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds]
+});
+
+const commands = [
+  new SlashCommandBuilder()
+    .setName('war')
+    .setDescription('Alliance War Management')
+    .addSubcommand(sub =>
+      sub.setName('create')
+        .setDescription('Create a new Clan War')
+        .addStringOption(option =>
+          option.setName('name')
+            .setDescription('War name')
+            .setRequired(true))
+        .addStringOption(option =>
+          option.setName('date')
+            .setDescription('Date DD/MM/YYYY')
+            .setRequired(true))
+        .addStringOption(option =>
+          option.setName('time')
+            .setDescription('Time HH:MM')
+            .setRequired(true))
+        .addStringOption(option =>
+          option.setName('description')
+            .setDescription('War description')
+            .setRequired(true)))
+    .addSubcommand(sub =>
+      sub.setName('participants')
+        .setDescription('Show war participants'))
+    .addSubcommand(sub =>
+      sub.setName('close')
+        .setDescription('Close war registration'))
+    .addSubcommand(sub =>
+      sub.setName('cancel')
+        .setDescription('Cancel the active war'))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .toJSON()
+];
+
+const wars = new Map();
+
+client.once('ready', async () => {
+  console.log(`Alliance Manager online: ${client.user.tag}`);
+
+  const rest = new REST({ version: '10' })
+    .setToken(process.env.DISCORD_TOKEN);
+
+  await rest.put(
+    Routes.applicationCommands(client.user.id),
+    { body: commands }
+  );
+
+  console.log('War commands registered!');
+});
+
+client.on('interactionCreate', async interaction => {
+  if (interaction.isChatInputCommand()) {
+    if (interaction.commandName !== 'war') return;
+
+    const sub = interaction.options.getSubcommand();
+    const guildId = interaction.guildId;
+
+    if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) {
+      return interaction.reply({
+        content: 'You do not have permission.',
+        ephemeral: true
+      });
+    }
+
+    if (sub === 'create') {
+      const war = {
+        name: interaction.options.getString('name'),
+        date: interaction.options.getString('date'),
+        time: interaction.options.getString('time'),
+        description: interaction.options.getString('description'),
+        participants: new Map(),
+        closed: false
+      };
+
+      wars.set(guildId, war);
+
+      const embed = new EmbedBuilder()
+        .setColor(0xD4A017)
+        .setTitle(`⚔️ ${war.name}`)
+        .setDescription(war.description)
+        .addFields(
+          { name: '📅 Date', value: war.date, inline: true },
+          { name: '🕒 Time', value: war.time, inline: true },
+          { name: '⚔️ Join', value: '0', inline: true },
+          { name: '❌ Decline', value: '0', inline: true },
+          { name: '❓ Maybe', value: '0', inline: true }
+        )
+        .setFooter({ text: 'ALLIANCE WAR REGISTRATION' });
+
+      const buttons = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId('war_join')
+          .setLabel('JOIN')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId('war_decline')
+          .setLabel('DECLINE')
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId('war_maybe')
+          .setLabel('MAYBE')
+          .setStyle(ButtonStyle.Secondary)
+      );
+
+      return interaction.reply({
+        embeds: [embed],
+        components: [buttons]
+      });
+    }
+
+    if (sub === 'participants') {
+      const war = wars.get(guildId);
+      if (!war) {
+        return interaction.reply({
+          content: 'No active war.',
+          ephemeral: true
+        });
+      }
+
+      const counts = { join: 0, decline: 0, maybe: 0 };
+
+      for (const status of war.participants.values()) {
+        counts[status]++;
+      }
+
+      return interaction.reply({
+        content: `⚔️ Join: ${counts.join}\n❌ Decline: ${counts.decline}\n❓ Maybe: ${counts.maybe}`,
+        ephemeral: true
+      });
+    }
+
+    if (sub === 'close' || sub === 'cancel') {
+      const war = wars.get(guildId);
+
+      if (!war) {
+        return interaction.reply({
+          content: 'No active war.',
+          ephemeral: true
+        });
+      }
+
+      wars.delete(guildId);
+
+      return interaction.reply({
+        content: sub === 'close'
+          ? '🔒 War registration closed.'
+          : '❌ War cancelled.'
+      });
+    }
+  }
+
+  if (interaction.isButton()) {
+    const guildId = interaction.guildId;
+    const war = wars.get(guildId);
+
+    if (!war) {
+      return interaction.reply({
+        content: 'No active war.',
+        ephemeral: true
+      });
+    }
+
+    if (war.closed) {
+      return interaction.reply({
+        content: 'Registration is closed.',
+        ephemeral: true
+      });
+    }
+
+    const statusMap = {
+      war_join: 'join',
+      war_decline: 'decline',
+      war_maybe: 'maybe'
+    };
+
+    const status = statusMap[interaction.customId];
+    if (!status) return;
+
+    war.participants.set(interaction.user.id, status);
+
+    const counts = { join: 0, decline: 0, maybe: 0 };
+
+    for (const value of war.participants.values()) {
+      counts[value]++;
+    }
+
+    const embed = EmbedBuilder.from(interaction.message.embeds[0])
+      .setFields(
+        { name: '📅 Date', value: war.date, inline: true },
+        { name: '🕒 Time', value: war.time, inline: true },
+        { name: '⚔️ Join', value: String(counts.join), inline: true },
+        { name: '❌ Decline', value: String(counts.decline), inline: true },
+        { name: '❓ Maybe', value: String(counts.maybe), inline: true }
+      );
+
+    await interaction.update({ embeds: [embed] });
+  }
+});
+
+client.login(process.env.DISCORD_TOKEN);
